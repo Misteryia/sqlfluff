@@ -345,6 +345,7 @@ sparksql_dialect.replace(
     FromClauseTerminatorGrammar=OneOf(
         "WHERE",
         "LIMIT",
+        Ref("OffsetClauseStartGrammar"),
         Sequence("GROUP", "BY"),
         Sequence("ORDER", "BY"),
         Sequence("CLUSTER", "BY"),
@@ -597,6 +598,10 @@ sparksql_dialect.add(
         ),
         OptionallyBracketed(Ref("TableExpressionSegment")),
     ),
+    # `OFFSET` isn't reserved either. Where a name could also go, it only starts a
+    # clause when a number follows it, so `FROM t offset` is still an alias.
+    # https://spark.apache.org/docs/latest/sql-ref-syntax-qry-select-offset.html
+    OffsetClauseStartGrammar=Sequence("OFFSET", Ref("NumericLiteralSegment")),
     BackQuotedIdentifierSegment=TypedParser(
         "back_quote",
         IdentifierSegment,
@@ -2431,11 +2436,12 @@ class LimitClauseSegment(ansi.LimitClauseSegment):
     """A `LIMIT` clause like in `SELECT`.
 
     Enhanced from ANSI dialect.
-    :: Spark does not allow explicit or implicit
-       `OFFSET` (implicit being 1000, 20 for example)
+    :: Spark does not allow an implicit `OFFSET`
+       (1000, 20 for example)
     :: Spark allows an `ALL` quantifier or a function
        expression as an input to `LIMIT`
     https://spark.apache.org/docs/latest/sql-ref-syntax-qry-select-limit.html
+    https://spark.apache.org/docs/latest/sql-ref-syntax-qry-select-offset.html
     """
 
     match_grammar = Sequence(
@@ -2448,6 +2454,35 @@ class LimitClauseSegment(ansi.LimitClauseSegment):
             Ref("ParameterizedSegment"),
             Ref("SparkVariableSegment"),
         ),
+        Dedent,
+        Sequence(
+            "OFFSET",
+            Indent,
+            OneOf(
+                Ref("NumericLiteralSegment"),
+                Ref("ExpressionSegment"),
+            ),
+            Dedent,
+            optional=True,
+        ),
+    )
+
+
+class OffsetClauseSegment(ansi.OffsetClauseSegment):
+    """An `OFFSET` clause without a `LIMIT` before it.
+
+    Enhanced from ANSI dialect, where `ROW` or `ROWS` is required.
+    https://spark.apache.org/docs/latest/sql-ref-syntax-qry-select-offset.html
+    """
+
+    match_grammar = Sequence(
+        "OFFSET",
+        Indent,
+        OneOf(
+            Ref("NumericLiteralSegment"),
+            Ref("ExpressionSegment"),
+        ),
+        OneOf("ROW", "ROWS", optional=True),
         Dedent,
     )
 
@@ -2525,7 +2560,10 @@ class UnorderedSelectStatementSegment(ansi.UnorderedSelectStatementSegment):
         ],
         # Removing non-valid clauses that exist in ANSI dialect
         remove=[Ref("OverlapsClauseSegment", optional=True)],
-        terminators=[Ref("PipeOperatorSegment")],
+        terminators=[
+            Ref("PipeOperatorSegment"),
+            Ref("OffsetClauseStartGrammar"),
+        ],
     )
 
 
@@ -2540,11 +2578,22 @@ class SelectStatementSegment(ansi.SelectStatementSegment):
             Ref("DistributeByClauseSegment", optional=True),
             Ref("SortByClauseSegment", optional=True),
         ],
-        before=Ref("LimitClauseSegment", optional=True),
+        before=Ref("OffsetClauseSegment", optional=True),
     ).copy(
         insert=[Ref("QualifyClauseSegment", optional=True)],
         before=Ref("OrderByClauseSegment", optional=True),
         terminators=[Ref("PipeOperatorSegment")],
+    )
+
+
+class SetExpressionSegment(ansi.SetExpressionSegment):
+    """Enhance set expression to allow an `OFFSET` without a `LIMIT`.
+
+    https://spark.apache.org/docs/latest/sql-ref-syntax-qry-select-offset.html
+    """
+
+    match_grammar = ansi.SetExpressionSegment.match_grammar.copy(
+        insert=[Ref("OffsetClauseSegment", optional=True)],
     )
 
 
@@ -3479,10 +3528,10 @@ class ValuesClauseSegment(ansi.ValuesClauseSegment):
             ),
         ),
         Dedent,
-        # LIMIT/ORDER are unreserved in sparksql.
+        # LIMIT/ORDER/OFFSET are unreserved in sparksql.
         Ref(
             "AliasExpressionSegment",
-            exclude=OneOf("LIMIT", "ORDER"),
+            exclude=OneOf("LIMIT", "ORDER", Ref("OffsetClauseStartGrammar")),
             optional=True,
         ),
         Ref("OrderByClauseSegment", optional=True),
@@ -4199,6 +4248,7 @@ class PipeOperatorClauseSegment(BaseSegment):
             Ref("AliasExpressionSegment"),
             Ref("WhereClauseSegment"),
             Ref("LimitClauseSegment"),
+            Ref("OffsetClauseSegment"),
             Ref("OrderByClauseSegment"),
             Ref("AggregateClauseSegment"),
             Ref("SetOperatorClauseSegment"),

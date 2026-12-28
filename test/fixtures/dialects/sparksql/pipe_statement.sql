@@ -41,3 +41,10 @@ FROM t
 |> AGGREGATE COUNT(*) GROUP BY k
 |> AS q
 |> SET n = n + 1;
+
+FROM t
+|> ORDER BY a
+|> LIMIT 10 OFFSET 5;
+
+FROM t
+|> OFFSET 5;
